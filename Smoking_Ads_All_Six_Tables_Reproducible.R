@@ -1,5 +1,3 @@
-
-
 # -------- 0. Install / load required packages -------------------
 packages <- c("car", "emmeans")
 for (pkg in packages) {
