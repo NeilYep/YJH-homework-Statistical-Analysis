@@ -200,15 +200,15 @@ print(data.frame(Effect = terms, partial_eta_squared = round(eta_values, 4)))
 # Important: these are NOT the raw means from Table 3.
 # emmeans() averages Female and Male equally (50% / 50%) within
 # each smoking-status group, using the FULL two-way ANOVA model.
-smoking_emm <- emmeans::emmeans(fit, ~ Smoking_Status)
+# Average across gender categories with explicitly equal weights.
+smoking_emm <- emmeans::emmeans(fit, ~ Smoking_Status, weights = "equal")
 
-# Reverse pairwise contrasts produce positive differences for
-# higher-satisfaction groups, as in the uploaded final Table 5.
+# Reverse pairwise contrasts follow the comparison direction in Table 5.
 reverse_pairs <- emmeans::contrast(
   smoking_emm, method = "revpairwise"
 )
 pair_results <- as.data.frame(summary(reverse_pairs, adjust = "tukey"))
-pair_ci <- as.data.frame(confint(reverse_pairs, adjust = "tukey"))
+pair_ci <- as.data.frame(confint(reverse_pairs, level = 0.95, adjust = "tukey"))
 
 wanted_pairs <- c(
   "Non-smoker - Smoker",
@@ -216,8 +216,8 @@ wanted_pairs <- c(
   "Non-smoker - Former Smoker"
 )
 # Remove automatically added parentheses
-clean_labels <- gsub("[()]", "",
-                     as.character(pair_results$contrast))
+clean_labels <- trimws(gsub("[()]", "",
+                     as.character(pair_results$contrast)))
 
 # Match comparison names
 pair_rows <- match(wanted_pairs, clean_labels)
@@ -226,12 +226,17 @@ if (anyNA(pair_rows)) {
        paste(pair_results$contrast, collapse = " | "))
 }
 
+# Match confidence intervals independently to avoid relying on row order.
+ci_labels <- trimws(gsub("[()]", "", as.character(pair_ci$contrast)))
+ci_rows <- match(wanted_pairs, ci_labels)
+if (anyNA(ci_rows)) stop("Could not match Tukey confidence intervals.")
+
 table5 <- data.frame(
   "Comparison" = wanted_pairs,
   "Mean Difference" =
     sprintf("%+.3f", pair_results$estimate[pair_rows]),
-  "95% CI" = format_ci(pair_ci$lower.CL[pair_rows],
-                       pair_ci$upper.CL[pair_rows]),
+  "95% CI" = format_ci(pair_ci$lower.CL[ci_rows],
+                       pair_ci$upper.CL[ci_rows]),
   "Adjusted p-value" = format_p(pair_results$p.value[pair_rows]),
   check.names = FALSE
 )
@@ -250,15 +255,17 @@ raw_female <- mean(df$Satisfaction[df$Gender == "Female"])
 raw_male <- mean(df$Satisfaction[df$Gender == "Male"])
 welch_test <- t.test(Satisfaction ~ Gender, data = df)
 
-gender_emm <- as.data.frame(emmeans::emmeans(fit, ~ Gender))
+# Average across all three smoking-status categories equally.
+gender_emm_object <- emmeans::emmeans(fit, ~ Gender, weights = "equal")
+gender_emm <- as.data.frame(gender_emm_object)
 adjusted_female <- gender_emm$emmean[match("Female", gender_emm$Gender)]
 adjusted_male <- gender_emm$emmean[match("Male", gender_emm$Gender)]
 
 # 95% CI for the adjusted gender difference (Female - Male).
 # The contrast is a single comparison, so no multiplicity adjustment is needed.
 gender_ci <- as.data.frame(confint(emmeans::contrast(
-  emmeans::emmeans(fit, ~ Gender), method = "pairwise"
-)))
+  gender_emm_object, method = "pairwise"
+), level = 0.95, adjust = "none"))
 
 table6 <- data.frame(
   "Comparison" = c("Unadjusted (Welch)", "Adjusted (Two-way ANOVA, Type III)"),
@@ -279,7 +286,7 @@ save_table(table6,
            "6. Gender Differences Before and After Adjustment",
            "Table6_Gender_Unadjusted_vs_Adjusted.csv")
 
-# -------- 8. Assumption checks and robustness (for the report text) --------
+# -------- 8. Assumption checks and supplementary analyses --------
 # Levene: equal variances across the six Smoking x Gender cells
 levene_p <- car::leveneTest(
   Satisfaction ~ Smoking_Status * Gender,
@@ -291,7 +298,8 @@ cat("Levene p =", format_p(levene_p), "\n")
 shapiro_p <- shapiro.test(residuals(fit))$p.value
 cat("Shapiro-Wilk p =", format_p(shapiro_p), "\n")
 
-# H1 robustness
+# Supplementary unadjusted smoking-status comparisons.
+# These tests do not adjust for gender and do not directly validate H1.
 kw <- kruskal.test(Satisfaction ~ Smoking_Status, data = df)
 cat("Kruskal-Wallis: chi2 =", sprintf("%.2f", kw$statistic),
     ", df =", kw$parameter, ", p =", format_p(kw$p.value), "\n")
@@ -302,7 +310,9 @@ cat("Welch ANOVA: F =", sprintf("%.2f", welch$statistic),
     ", df =", sprintf("%.1f, %.1f", welch$parameter[1], welch$parameter[2]),
     ", p =", format_p(welch$p.value), "\n")
 
-# Type II SS robustness
+# Sensitivity analysis using an alternative sums-of-squares approach.
+# Type II and Type III main effects test different hypotheses in this design.
+# This is not a robustness test for non-normal residuals.
 print(car::Anova(fit, type = 2))
 
 # Partial eta squared for H2 and H3
@@ -313,6 +323,10 @@ for (term in c("Gender", "Smoking_Status:Gender")) {
       sprintf("%.4f",
               ss[term, "Sum Sq"] / (ss[term, "Sum Sq"] + ss_error)), "\n")
 }
+
+# Percentage of non-smokers within each gender (reported in Key Findings).
+cat("Non-smokers by gender (%):\n")
+print(round(100 * prop.table(count_table, margin = 2)["Non-smoker", ], 1))
 
 # Restore the user's contrast option when the script finishes.
 options(contrasts = old_contrasts)
